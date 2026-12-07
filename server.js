@@ -155,6 +155,13 @@ app.get("/api/products", authMiddleware, wrap(async (req, res) => {
   res.json(rows);
 }));
 
+async function logMovement(connection, productId, type, quantity, note, actor) {
+  await connection.execute(
+    "INSERT INTO inventory_movements (product_id,type,quantity,note,user_id,actor_name) VALUES (?,?,?,?,?,?)",
+    [productId, type, quantity, note, actor.id, actor.username]
+  );
+}
+
 // Add product
 app.post("/api/products", authMiddleware, requireRoles("admin"), wrap(async (req, res) => {
   const { product_code, sku, name, category_id, brand_id, image, status,
@@ -171,8 +178,10 @@ app.post("/api/products", authMiddleware, requireRoles("admin"), wrap(async (req
   ) {
     throw httpError(400, "Please provide a valid SKU, product name, price, and quantity.");
   }
+  const connection = await pool.getConnection();
   try {
-    const [result] = await pool.execute(
+    await connection.beginTransaction();
+    const [result] = await connection.execute(
       `INSERT INTO products
        (product_code, sku, name, category_id, brand_id, image, cost_price, price,
         quantity, status, low_stock_threshold, import_date)
@@ -181,31 +190,65 @@ app.post("/api/products", authMiddleware, requireRoles("admin"), wrap(async (req
         productCost, productPrice, productQuantity, status === "inactive" ? "inactive" : "active",
         Number(low_stock_threshold || 5), import_date || null]
     );
+    if (productQuantity > 0) {
+      await logMovement(connection, result.insertId, "in", productQuantity, "Initial stock on product creation", req.user);
+    }
+    await connection.commit();
     res.status(201).json({ message: "Product added successfully.", id: result.insertId });
   } catch (error) {
+    await connection.rollback();
     if (error.code === "ER_DUP_ENTRY") throw httpError(409, "Product code/SKU already exists.");
     throw error;
+  } finally {
+    connection.release();
   }
 }));
 
 app.put("/api/products/:id", authMiddleware, requireRoles("admin"), wrap(async (req, res) => {
   const id = Number(req.params.id);
   const b = req.body;
+  const code = String(b.sku || b.product_code || "").trim();
+  const productName = String(b.name || "").trim();
   const quantity = Number(b.quantity);
   const price = Number(b.price);
   const cost = Number(b.cost_price || 0);
-  if (!Number.isInteger(quantity) || quantity < 0 || !Number.isFinite(price) || price <= 0) {
-    throw httpError(400, "Invalid selling price or quantity.");
+  if (!code || !productName || !Number.isInteger(quantity) || quantity < 0 || !Number.isFinite(price) || price <= 0) {
+    throw httpError(400, "Invalid SKU, product name, selling price, or quantity.");
   }
-  await pool.execute(`
-    UPDATE products SET product_code=?, sku=?, name=?, category_id=?, brand_id=?, image=?,
-    cost_price=?, price=?, quantity=?, status=?, low_stock_threshold=?, import_date=? WHERE id=?`,
-    [b.sku || b.product_code, b.sku || b.product_code, String(b.name || "").trim(),
-      b.category_id || null, b.brand_id || null, b.image || null, cost, price, quantity,
-      b.status === "inactive" ? "inactive" : "active", Number(b.low_stock_threshold || 5),
-      b.import_date || null, id]
-  );
-  res.json({ message: "Product updated successfully." });
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [existing] = await connection.execute("SELECT quantity FROM products WHERE id=? FOR UPDATE", [id]);
+    if (!existing[0]) throw httpError(404, "Product not found.");
+    const delta = quantity - Number(existing[0].quantity);
+
+    await connection.execute(`
+      UPDATE products SET product_code=?, sku=?, name=?, category_id=?, brand_id=?, image=?,
+      cost_price=?, price=?, quantity=?, status=?, low_stock_threshold=?, import_date=? WHERE id=?`,
+      [code, code, productName,
+        b.category_id || null, b.brand_id || null, b.image || null, cost, price, quantity,
+        b.status === "inactive" ? "inactive" : "active", Number(b.low_stock_threshold || 5),
+        b.import_date || null, id]
+    );
+    if (delta !== 0) {
+      await logMovement(
+        connection,
+        id,
+        delta > 0 ? "in" : "out",
+        Math.abs(delta),
+        "Stock adjusted from product edit",
+        req.user
+      );
+    }
+    await connection.commit();
+    res.json({ message: "Product updated successfully." });
+  } catch (error) {
+    await connection.rollback();
+    if (error.code === "ER_DUP_ENTRY") throw httpError(409, "Product code/SKU already exists.");
+    throw error;
+  } finally {
+    connection.release();
+  }
 }));
 
 app.delete("/api/products/:id", authMiddleware, requireRoles("admin"), wrap(async (req, res) => {
@@ -301,22 +344,59 @@ app.post("/api/products/import", authMiddleware, requireRoles("admin"), wrap(asy
   const workbook = XLSX.read(req.body.base64, { type: "base64" });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+  const connection = await pool.getConnection();
   let imported = 0;
-  for (const row of rows) {
-    const code = String(row.SKU || row.sku || row["Mã SKU"] || row["Product Code"] || "").trim();
-    const name = String(row["Product Name"] || row["Tên sản phẩm"] || row.name || "").trim();
-    const price = Number(row["Selling Price"] || row["Giá bán"] || row.price || 0);
-    const cost = Number(row["Cost Price"] || row["Giá nhập"] || row.cost_price || 0);
-    const quantity = Number(row.Quantity || row["Số lượng"] || row.quantity || 0);
-    if (!code || !name || !Number.isFinite(price) || price <= 0 || !Number.isInteger(quantity) || quantity < 0) continue;
-    await pool.execute(`
-      INSERT INTO products (product_code,sku,name,cost_price,price,quantity,status,low_stock_threshold)
-      VALUES (?,?,?,?,?,?,?,?)
-      ON DUPLICATE KEY UPDATE name=VALUES(name),cost_price=VALUES(cost_price),price=VALUES(price),quantity=VALUES(quantity)
-    `, [code, code, name, cost, price, quantity, "active", 5]);
-    imported++;
+  try {
+    await connection.beginTransaction();
+    for (const row of rows) {
+      const code = String(row.SKU || row.sku || row["Mã SKU"] || row["Product Code"] || "").trim();
+      const name = String(row["Product Name"] || row["Tên sản phẩm"] || row.name || "").trim();
+      const price = Number(row["Selling Price"] || row["Giá bán"] || row.price || 0);
+      const cost = Number(row["Cost Price"] || row["Giá nhập"] || row.cost_price || 0);
+      const quantity = Number(row.Quantity || row["Số lượng"] || row.quantity || 0);
+      if (!code || !name || !Number.isFinite(price) || price <= 0 || !Number.isInteger(quantity) || quantity < 0) continue;
+
+      const [existing] = await connection.execute(
+        "SELECT id, quantity FROM products WHERE product_code=? FOR UPDATE",
+        [code]
+      );
+      if (!existing[0]) {
+        const [result] = await connection.execute(
+          `INSERT INTO products (product_code,sku,name,cost_price,price,quantity,status,low_stock_threshold)
+           VALUES (?,?,?,?,?,?,?,?)`,
+          [code, code, name, cost, price, quantity, "active", 5]
+        );
+        if (quantity > 0) {
+          await logMovement(connection, result.insertId, "in", quantity, "Imported from Excel/CSV", req.user);
+        }
+      } else {
+        const productId = existing[0].id;
+        const delta = quantity - Number(existing[0].quantity);
+        await connection.execute(
+          `UPDATE products SET sku=?, name=?, cost_price=?, price=?, quantity=? WHERE id=?`,
+          [code, name, cost, price, quantity, productId]
+        );
+        if (delta !== 0) {
+          await logMovement(
+            connection,
+            productId,
+            delta > 0 ? "in" : "out",
+            Math.abs(delta),
+            "Stock updated from Excel/CSV import",
+            req.user
+          );
+        }
+      }
+      imported++;
+    }
+    await connection.commit();
+    res.json({ message: `Imported ${imported} products successfully.`, imported });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
   }
-  res.json({ message: `Imported ${imported} products successfully.`, imported });
 }));
 
 // Customer registration
