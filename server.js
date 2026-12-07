@@ -610,23 +610,105 @@ app.get("/api/stats", authMiddleware, requireRoles("admin"), wrap(async (req, re
     ORDER BY quantity ASC
   `);
   const [movementRows] = await pool.execute(`
-    SELECT DATE(created_at) AS day,
+    SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day,
       SUM(CASE WHEN type='in' THEN quantity ELSE 0 END) AS incoming,
       SUM(CASE WHEN type='out' THEN quantity ELSE 0 END) AS outgoing
     FROM inventory_movements
     WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)
-    GROUP BY DATE(created_at)
+    GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
     ORDER BY day ASC
   `);
+  const [dailySalesRows] = await pool.execute(`
+    SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day,
+      COALESCE(SUM(total), 0) AS sales
+    FROM orders
+    WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)
+      AND status != 'cancelled'
+    GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+    ORDER BY day ASC
+  `);
+  const [productMovementRows] = await pool.execute(`
+    SELECT p.id, p.name, COALESCE(NULLIF(p.sku, ''), p.product_code) AS product_code,
+      p.quantity AS current_stock,
+      SUM(CASE WHEN m.type='in' THEN m.quantity ELSE 0 END) AS incoming,
+      SUM(CASE WHEN m.type='out' THEN m.quantity ELSE 0 END) AS outgoing,
+      COUNT(m.id) AS tx_count
+    FROM inventory_movements m
+    JOIN products p ON p.id = m.product_id
+    WHERE m.created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)
+    GROUP BY p.id, p.name, p.sku, p.product_code, p.quantity
+  `);
+  const [productSalesRows] = await pool.execute(`
+    SELECT p.id, p.name, COALESCE(NULLIF(p.sku, ''), p.product_code) AS product_code,
+      p.quantity AS current_stock,
+      COALESCE(SUM(oi.quantity), 0) AS sold_qty,
+      COALESCE(SUM(oi.price * oi.quantity), 0) AS sold_amount
+    FROM order_items oi
+    JOIN orders o ON o.id = oi.order_id
+    JOIN products p ON p.id = oi.product_id
+    WHERE o.created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)
+      AND o.status != 'cancelled'
+    GROUP BY p.id, p.name, p.sku, p.product_code, p.quantity
+  `);
+
+  const productMap = new Map();
+  for (const r of productMovementRows) {
+    const incoming = Number(r.incoming || 0);
+    const outgoing = Number(r.outgoing || 0);
+    productMap.set(r.id, {
+      id: r.id,
+      name: r.name,
+      product_code: r.product_code,
+      current_stock: Number(r.current_stock || 0),
+      incoming,
+      outgoing,
+      net_change: incoming - outgoing,
+      tx_count: Number(r.tx_count || 0),
+      sold_qty: 0,
+      sold_amount: 0
+    });
+  }
+  for (const r of productSalesRows) {
+    const existing = productMap.get(r.id) || {
+      id: r.id,
+      name: r.name,
+      product_code: r.product_code,
+      current_stock: Number(r.current_stock || 0),
+      incoming: 0,
+      outgoing: 0,
+      net_change: 0,
+      tx_count: 0,
+      sold_qty: 0,
+      sold_amount: 0
+    };
+    existing.sold_qty = Number(r.sold_qty || 0);
+    existing.sold_amount = Number(r.sold_amount || 0);
+    productMap.set(r.id, existing);
+  }
+  const productChanges = Array.from(productMap.values()).sort(
+    (a, b) => (b.incoming + b.outgoing) - (a.incoming + a.outgoing) || b.sold_amount - a.sold_amount
+  );
+
   const chart = [];
+  let totalIn14d = 0;
+  let totalOut14d = 0;
+  let totalSales14d = 0;
   for (let i = 13; i >= 0; i--) {
     const d = new Date(); d.setDate(d.getDate() - i);
     const key = d.toLocaleDateString("sv-SE");
-    const found = movementRows.find((r) => String(r.day).slice(0, 10) === key);
+    const found = movementRows.find((r) => r.day === key);
+    const foundSales = dailySalesRows.find((r) => r.day === key);
+    const incoming = Number(found?.incoming || 0);
+    const outgoing = Number(found?.outgoing || 0);
+    const sales = Number(foundSales?.sales || 0);
+    totalIn14d += incoming;
+    totalOut14d += outgoing;
+    totalSales14d += sales;
     chart.push({
       label: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-      incoming: Number(found?.incoming || 0),
-      outgoing: Number(found?.outgoing || 0)
+      incoming,
+      outgoing,
+      sales
     });
   }
   res.json({
@@ -636,6 +718,12 @@ app.get("/api/stats", authMiddleware, requireRoles("admin"), wrap(async (req, re
     revenue: Number(orderRows[0].revenue),
     pendingOrders: Number(orderRows[0].pending),
     chart,
+    chartSummary: {
+      incoming: totalIn14d,
+      outgoing: totalOut14d,
+      sales: Math.round(totalSales14d * 100) / 100
+    },
+    productChanges,
     lowStock
   });
 }));

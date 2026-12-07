@@ -8,7 +8,7 @@ const PHONE_RE = /^[0-9+\s.-]{8,20}$/;
 
 let me = null, products = [], shopItems = [], cartProducts = new Map();
 let categories = [], brands = [], cart = [];
-let selectedCatalog = null, catalogProducts = [];
+let selectedCatalog = null, catalogProducts = [], productChanges = [];
 let editingId = null, imageData = null, detailProduct = null, buyProduct = null;
 let toastTimer, productTimer, shopTimer;
 
@@ -94,19 +94,52 @@ function showTab(name) {
 }
 
 /* ================= DASHBOARD (ADMIN) ================= */
+function renderProductChanges() {
+  const kw = ($("#productChangeSearch")?.value || "").trim().toLowerCase();
+  const list = kw
+    ? productChanges.filter(p => p.name.toLowerCase().includes(kw) || (p.product_code || "").toLowerCase().includes(kw))
+    : productChanges;
+  $("#productChangesRows").innerHTML = list.length ? list.map(p => {
+    const netClass = p.net_change > 0 ? "deltaPos" : p.net_change < 0 ? "deltaNeg" : "deltaZero";
+    const netText = p.net_change > 0 ? `+${p.net_change}` : `${p.net_change}`;
+    return `<tr>
+      <td><b>${esc(p.name)}</b><small class="sub">${esc(p.product_code)}</small></td>
+      <td class="r"><span class="deltaPos">+${p.incoming}</span></td>
+      <td class="r"><span class="deltaNeg">-${p.outgoing}</span></td>
+      <td class="r"><span class="${netClass}">${netText}</span></td>
+      <td class="r">${p.sold_qty}</td>
+      <td class="r"><b>${money(p.sold_amount)}</b></td>
+      <td class="r">${p.current_stock}</td>
+    </tr>`;
+  }).join("") : "<tr><td colspan='7' class='empty'>No product fluctuations in the last 14 days.</td></tr>";
+}
+
 const loadStats = run(async () => {
   const s = await api("/stats");
   const cards = [
     ["Total Products", s.products], ["Total Stock", s.stock], ["Inventory Value", money(s.stockValue)],
     ["Revenue (Completed)", money(s.revenue)],
-    ["Pending Orders", s.pendingOrders, s.pendingOrders > 0],
-    ["Low Stock Items", s.lowStock.length, s.lowStock.length > 0]
+    ["Pending Orders", s.pendingOrders, s.pendingOrders > 0]
   ];
   $("#stats").innerHTML = cards.map(([l, v, warn]) => `<div class="stat${warn ? " warning" : ""}"><span>${l}</span><b>${v}</b></div>`).join("");
+  const summary = s.chartSummary || { incoming: 0, outgoing: 0, sales: 0 };
+  $("#chartSummary").innerHTML = `
+    <div><span>Total Stock In (14d):</span><b>+${summary.incoming}</b></div>
+    <div><span>Total Stock Out (14d):</span><b>-${summary.outgoing}</b></div>
+    <div><span>Total Sales Amount (14d):</span><b class="salesTotal">${money(summary.sales)}</b></div>
+  `;
   const max = Math.max(...s.chart.flatMap(d => [d.incoming, d.outgoing]), 1);
-  $("#chart").innerHTML = s.chart.map(d => `<div class="chartGroup"><i class="in" style="height:${d.incoming / max * 160}px"></i><i class="out" style="height:${d.outgoing / max * 160}px"></i><small>${d.label}</small></div>`).join("");
+  $("#chart").innerHTML = s.chart.map(d => {
+    const inH = d.incoming > 0 ? Math.max(3, d.incoming / max * 160) : 0;
+    const outH = d.outgoing > 0 ? Math.max(3, d.outgoing / max * 160) : 0;
+    const tip = `${d.label}: Stock In +${d.incoming} · Stock Out -${d.outgoing} · Sales ${money(d.sales || 0)}`;
+    return `<div class="chartGroup" title="${esc(tip)}"><i class="in" style="height:${inH}px"></i><i class="out" style="height:${outH}px"></i><small>${d.label}</small></div>`;
+  }).join("");
   $("#lowStock").innerHTML = s.lowStock.length ? s.lowStock.map(p => `<div class="listRow"><span>${esc(p.name)}<small>${esc(p.product_code)}</small></span><b class="low">${p.quantity} left</b></div>`).join("") : "<div class='empty'>No low stock products.</div>";
+  productChanges = s.productChanges || [];
+  renderProductChanges();
 });
+$("#productChangeSearch")?.addEventListener("input", renderProductChanges);
 
 /* ================= CATEGORIES & BRANDS ================= */
 function renderCatalogLists() {

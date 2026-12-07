@@ -153,6 +153,30 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px }
 .chartGroup i.out { background: #f59e0b }
 .chartGroup small { position: absolute; bottom: 0; font-size: 10px; color: var(--mut); white-space: nowrap }
 
+.chartLegend { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--mut) }
+.chartLegend span { display: inline-flex; align-items: center; gap: 5px }
+.chartLegend .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block }
+.chartLegend .dot.in { background: #0f766e }
+.chartLegend .dot.out { background: #f59e0b }
+
+.chartSummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding: 10px 14px;
+  margin-bottom: 8px;
+  background: var(--bg);
+  border-radius: 6px;
+  font-size: 13px
+}
+.chartSummary span { color: var(--mut) }
+.chartSummary b { margin-left: 4px; color: var(--ink) }
+.chartSummary b.salesTotal { color: var(--pri); font-size: 14px }
+
+.deltaPos { color: var(--ok); font-weight: 600 }
+.deltaNeg { color: var(--bad); font-weight: 600 }
+.deltaZero { color: var(--mut) }
+
 .low { color: var(--warn); font-weight: 700 }
 
 /* ---------- Bảng ---------- */

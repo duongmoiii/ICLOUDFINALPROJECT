@@ -56,8 +56,43 @@
     <section id="dashboard" class="view" hidden>
       <div id="stats" class="stats"></div>
       <div class="split">
-        <div class="panel"><h2>14-Day Stock Movement</h2><div id="chart" class="bars"></div></div>
+        <div class="panel">
+          <div class="row between" style="margin-bottom: 10px">
+            <h2 style="margin: 0">14-Day Product Fluctuation</h2>
+            <div class="chartLegend">
+              <span><i class="dot in"></i> Stock In</span>
+              <span><i class="dot out"></i> Stock Out</span>
+            </div>
+          </div>
+          <div id="chartSummary" class="chartSummary"></div>
+          <div id="chart" class="bars"></div>
+        </div>
         <div class="panel"><h2>Low Stock Alert</h2><div id="lowStock"></div></div>
+      </div>
+      <div class="panel">
+        <div class="row between" style="margin-bottom: 12px">
+          <div>
+            <h2 style="margin: 0">Product-Level Fluctuation (14 Days)</h2>
+            <small class="sub">Stock changes and sales amount per product over the last 14 days</small>
+          </div>
+          <input id="productChangeSearch" type="search" placeholder="Filter product or SKU" style="width: auto; min-width: 220px">
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th class="r">Stock In</th>
+                <th class="r">Stock Out</th>
+                <th class="r">Net Change</th>
+                <th class="r">Sold Qty</th>
+                <th class="r">Sales Amount</th>
+                <th class="r">Current Stock</th>
+              </tr>
+            </thead>
+            <tbody id="productChangesRows"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
